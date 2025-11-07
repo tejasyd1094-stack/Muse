@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Historical Inspiration Generator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for accessibility and visual appeal */
+        :root {
+            --primary-color: #4c51bf; /* Indigo 600 */
+            --primary-dark: #374151; /* Gray 700 */
+            --bg-color: #1f2937; /* Gray 800 */
+            --text-color: #f3f4f6; /* Gray 100 */
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+        }
+        .container-card {
+            background-color: var(--primary-dark);
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.5);
+        }
+        .input-style {
+            background-color: #374151;
+            border: 2px solid #4b5563;
+            color: var(--text-color);
+        }
+        .button-primary {
+            background-color: var(--primary-color);
+            transition: background-color 0.3s, transform 0.1s;
+        }
+        .button-primary:hover {
+            background-color: #6366f1; /* Indigo 500 */
+            transform: translateY(-1px);
+        }
+        .button-primary:active {
+            transform: translateY(0);
+        }
+        .a11y-focus-ring:focus {
+            outline: 3px solid #f97316; /* Orange 500 */
+            outline-offset: 2px;
+        }
+        /* Loading animation */
+        .loading-dot {
+            animation: dot-flicker 1.5s infinite ease-in-out;
+        }
+        .loading-dot:nth-child(2) { animation-delay: 0.5s; }
+        .loading-dot:nth-child(3) { animation-delay: 1s; }
+        @keyframes dot-flicker {
+            0%, 80%, 100% { opacity: 0; }
+            40% { opacity: 1; }
+        }
+    </style>
+    <script>
+        // --- Firebase/Canvas Setup ---
+        // Global variables provided by the Canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const apiKey = ""; // API Key will be automatically injected by the environment
+
+        // Function to convert base64 to ArrayBuffer (for internal utility, not used here but kept for completeness in API context)
+        function base64ToArrayBuffer(base64) {
+            const binaryString = atob(base64);
+            const len = binaryString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        /**
+         * The core function to call the Gemini API for content generation.
+         * Implements exponential backoff for resilience.
+         * @param {string} userGroup - The diversity group selected by the user.
+         * @param {string} userEndeavor - The user's current work/project.
+         */
+        async function generateInspiration(userGroup, userEndeavor) {
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+            // Define the LLM's role, desired output structure, and the fixed call to action.
+            const systemPrompt = `You are a motivational historian and mentor. Your task is to provide inspiration to individuals from diverse groups. Based on the user's provided diversity group and their current professional/creative endeavor, find a historical figure from a similar background who achieved greatness in a similar field. 
+                Your response MUST be structured clearly with two main paragraphs. The first paragraph MUST begin with "Historical Fact: ". The second paragraph MUST begin with "Motivational Story: " and be around 200 words, detailing their struggle and 'how' they achieved it, focusing on resilience and strategy. 
+                The entire response MUST end with the following fixed call to action paragraph, separated by a line break:
+                "You are the next inspiration for generations to come. Your journey is vital. For exact direction and to ensure your story is told, contact the mentorship team at kryptonpath.com."`;
+
+            // The specific query to the LLM
+            const userQuery = `I identify as part of the ${userGroup} diversity group and I am currently working on ${userEndeavor}. Find my historical counterpart and give me my inspiration.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                tools: [{ "google_search": {} }], // Enable Google Search Grounding
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            const maxRetries = 5;
+            let delay = 1000;
+
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.status === 429 && i < maxRetries - 1) {
+                        // Too many requests (throttling), wait and retry
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2; // Exponential backoff
+                        continue;
+                    }
+
+                    if (!response.ok) {
+                        const errorData = await response.json();
+                        throw new Error(`API call failed with status ${response.status}: ${JSON.stringify(errorData)}`);
+                    }
+
+                    const result = await response.json();
+                    const candidate = result.candidates?.[0];
+
+                    if (candidate && candidate.content?.parts?.[0]?.text) {
+                        const text = candidate.content.parts[0].text;
+                        
+                        // Extract grounding sources
+                        let sources = [];
+                        const groundingMetadata = candidate.groundingMetadata;
+                        if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                            sources = groundingMetadata.groundingAttributions
+                                .map(attribution => ({
+                                    uri: attribution.web?.uri,
+                                    title: attribution.web?.title,
+                                }))
+                                .filter(source => source.uri && source.title); // Ensure sources are valid
+                        }
+
+                        return { text, sources };
+                    } else {
+                        throw new Error("API response was missing expected content.");
+                    }
+                } catch (error) {
+                    console.error("Fetch attempt failed:", error);
+                    if (i === maxRetries - 1) {
+                        throw new Error(`Failed to fetch inspiration after ${maxRetries} attempts.`);
+                    }
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        window.onload = function() {
+            const form = document.getElementById('inspiration-form');
+            const resultsDiv = document.getElementById('results-area');
+            const loaderDiv = document.getElementById('loading-indicator');
+            const submitButton = document.getElementById('submit-btn');
+
+            /**
+             * Handles the form submission event.
+             */
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                
+                // Reset/Clear previous results
+                resultsDiv.innerHTML = '';
+                resultsDiv.classList.add('hidden');
+                
+                // Show loading state
+                loaderDiv.classList.remove('hidden');
+                submitButton.disabled = true;
+                submitButton.textContent = 'Generating...';
+
+                const formData = new FormData(form);
+                const userGroup = formData.get('group');
+                const userEndeavor = formData.get('endeavor');
+                
+                if (!userGroup || !userEndeavor) {
+                    resultsDiv.innerHTML = '<p class="text-red-400 p-4">Please select a diversity group and enter your current endeavor.</p>';
+                    resultsDiv.classList.remove('hidden');
+                    loaderDiv.classList.add('hidden');
+                    submitButton.disabled = false;
+                    submitButton.textContent = 'Get Inspiration';
+                    return;
+                }
+
+                try {
+                    const { text, sources } = await generateInspiration(userGroup, userEndeavor);
+                    
+                    // The LLM response should be pre-formatted with "Historical Fact: " and "Motivational Story: "
+                    let formattedText = text;
+                    
+                    // Enhance formatting for display (bolding titles)
+                    formattedText = formattedText.replace(/Historical Fact:/g, '<h3 class="text-xl font-bold text-indigo-300 mt-4 mb-2">Historical Fact:</h3>');
+                    formattedText = formattedText.replace(/Motivational Story:/g, '<h3 class="text-xl font-bold text-indigo-300 mt-4 mb-2">Motivational Story:</h3>');
+                    
+                    // Final Call to Action Link (kryptonpath.com)
+                    const ctaRegex = /contact the mentorship team at kryptonpath\.com/g;
+                    formattedText = formattedText.replace(ctaRegex, '<a href="https://kryptonpath.com" target="_blank" class="text-yellow-400 hover:text-yellow-300 underline a11y-focus-ring">kryptonpath.com</a>');
+
+
+                    let sourcesHtml = '';
+                    if (sources.length > 0) {
+                        sourcesHtml = '<div class="mt-6 pt-4 border-t border-gray-600"><h4 class="font-semibold text-gray-400">Sources:</h4><ul class="text-sm list-disc pl-5 space-y-1">';
+                        sources.forEach(source => {
+                            sourcesHtml += `<li><a href="${source.uri}" target="_blank" class="text-blue-400 hover:text-blue-300 underline a11y-focus-ring" aria-label="Source: ${source.title}">${source.title}</a></li>`;
+                        });
+                        sourcesHtml += '</ul></div>';
+                    }
+
+                    resultsDiv.innerHTML = `<div class="p-6 space-y-4">${formattedText}${sourcesHtml}</div>`;
+                    resultsDiv.classList.remove('hidden');
+
+                    // Announce success to screen readers
+                    resultsDiv.setAttribute('aria-live', 'polite');
+
+                } catch (error) {
+                    console.error("Generation error:", error);
+                    resultsDiv.innerHTML = '<p class="text-red-400 p-4" role="alert">An error occurred while fetching inspiration. Please try again. (Check console for details.)</p>';
+                    resultsDiv.classList.remove('hidden');
+                } finally {
+                    // Hide loading state
+                    loaderDiv.classList.add('hidden');
+                    submitButton.disabled = false;
+                    submitButton.textContent = 'Get Inspiration';
+                }
+            });
+        };
+    </script>
+</head>
+<body class="min-h-screen p-4 flex items-start justify-center">
+    <main class="w-full max-w-4xl mt-8">
+        <!-- Application Card -->
+        <div class="container-card p-6 md:p-10 rounded-xl">
+            <h1 class="text-3xl md:text-4xl font-extrabold text-white mb-2 text-center">
+                Your Historical Muse
+            </h1>
+            <p class="text-center text-indigo-200 mb-8">
+                Connect your current endeavor to the powerful legacy of those who came before you.
+            </p>
+
+            <!-- Input Form (Accessibility Focus) -->
+            <form id="inspiration-form" class="space-y-6">
+                
+                <!-- Diversity Group Selection -->
+                <div>
+                    <label for="group-select" class="block text-lg font-medium mb-2">
+                        1. Which diversity group do you identify with? (Mandatory)
+                    </label>
+                    <select id="group-select" name="group" required class="input-style w-full p-3 rounded-lg a11y-focus-ring">
+                        <option value="">-- Select Your Group --</option>
+                        <option value="Women in STEM">Women</option>
+                        <option value="LGBTQ+ in Arts and Culture">LGBTQ+</option>
+                        <option value="People with Disabilities (PWD) in Leadership">People with Disabilities (PWD)</option>
+                        <option value="Black/African American innovators">Black/African American</option>
+                        <option value="Hispanic/Latinx entrepreneurs">Hispanic/Latinx</option>
+                        <option value="Asian/Pacific Islander artists">Asian/Pacific Islander</option>
+                        <option value="Indigenous leaders and advocates">Indigenous People</option>
+                        <option value="Other underrepresented groups">Other Underrepresented Groups</option>
+                    </select>
+                </div>
+
+                <!-- Current Endeavor Input -->
+                <div>
+                    <label for="endeavor-input" class="block text-lg font-medium mb-2">
+                        2. Describe your current work or endeavor (e.g., "building a mobile app," "writing a novel," "leading a non-profit").
+                    </label>
+                    <input type="text" id="endeavor-input" name="endeavor" required placeholder="My current work is..."
+                           class="input-style w-full p-3 rounded-lg a11y-focus-ring" 
+                           aria-describedby="endeavor-help">
+                    <p id="endeavor-help" class="text-sm text-gray-400 mt-1">
+                        Be specific for the best historical match!
+                    </p>
+                </div>
+
+                <!-- Submit Button -->
+                <button type="submit" id="submit-btn" 
+                        class="button-primary w-full p-4 text-xl font-bold rounded-lg a11y-focus-ring"
+                        aria-live="polite">
+                    Get Inspiration
+                </button>
+            </form>
+
+            <!-- Loading Indicator (Accessibility: uses ARIA live) -->
+            <div id="loading-indicator" class="hidden text-center mt-8 p-4" role="status" aria-label="Generating inspiration, please wait.">
+                <div class="flex items-center justify-center space-x-2">
+                    <div class="w-3 h-3 bg-indigo-400 rounded-full loading-dot"></div>
+                    <div class="w-3 h-3 bg-indigo-400 rounded-full loading-dot"></div>
+                    <div class="w-3 h-3 bg-indigo-400 rounded-full loading-dot"></div>
+                    <span class="ml-3 text-lg font-semibold text-indigo-300">Finding your historical match...</span>
+                </div>
+            </div>
+
+            <!-- Results Area (Accessibility: uses ARIA live) -->
+            <section id="results-area" class="hidden mt-8 rounded-lg bg-gray-700 shadow-xl" aria-live="polite" aria-atomic="true">
+                <!-- Content will be injected here -->
+            </section>
+            
+        </div>
+    </main>
+</body>
+</html>
+
